@@ -8,8 +8,11 @@ class IntersectionObserverStub {
   disconnect() {}
 }
 
-Object.defineProperty(window, "IntersectionObserver", {
-  writable: true,
-  configurable: true,
-  value: IntersectionObserverStub,
-});
+// Server-side tests (// @vitest-environment node) have no window.
+if (typeof window !== "undefined") {
+  Object.defineProperty(window, "IntersectionObserver", {
+    writable: true,
+    configurable: true,
+    value: IntersectionObserverStub,
+  });
+}

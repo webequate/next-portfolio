@@ -1,10 +1,15 @@
 // components/ContactForm.tsx
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Turnstile, TurnstileInstance } from "@marsidev/react-turnstile";
 import { ContactForm as ContactFormData } from "@/interfaces/ContactForm";
 import Heading from "@/components/Heading";
 import FormInput from "@/components/FormInput";
+import useBotCheckFailureReport from "@/hooks/useBotCheckFailureReport";
+
+/** If the spam check hasn't succeeded, failed or asked for a click by then, treat it as stuck. */
+export const BOT_CHECK_TIMEOUT_MS = 20000;
 
 const ContactForm: React.FC = () => {
   const [formData, setFormData] = useState<ContactFormData>({
@@ -20,6 +25,54 @@ const ContactForm: React.FC = () => {
     text: string;
     isSuccess: boolean;
   } | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const turnstileRef = useRef<TurnstileInstance>(null);
+  const [botCheckError, setBotCheckError] = useState<string | null>(null);
+  const [widgetKey, setWidgetKey] = useState(0);
+  const watchdog = useRef<number | null>(null);
+
+  const clearWatchdog = useCallback(() => {
+    if (watchdog.current) window.clearTimeout(watchdog.current);
+    watchdog.current = null;
+  }, []);
+
+  const failBotCheck = useCallback(
+    (code: string) => {
+      clearWatchdog();
+      setTurnstileToken(null);
+      setBotCheckError(code);
+    },
+    [clearWatchdog]
+  );
+
+  // Catches the case where Cloudflare's script never loads or never answers,
+  // which otherwise leaves the button silently disabled. Restarts on retry.
+  useEffect(() => {
+    watchdog.current = window.setTimeout(
+      () => failBotCheck("no-response"),
+      BOT_CHECK_TIMEOUT_MS
+    );
+    return clearWatchdog;
+  }, [widgetKey, failBotCheck, clearWatchdog]);
+
+  // Stable identity so the widget (and test stubs) don't see a new callback
+  // on every render.
+  const handleBotCheckSuccess = useCallback(
+    (token: string) => {
+      clearWatchdog();
+      setBotCheckError(null);
+      setTurnstileToken(token);
+    },
+    [clearWatchdog]
+  );
+
+  const retryBotCheck = () => {
+    setBotCheckError(null);
+    setTurnstileToken(null);
+    setWidgetKey((key) => key + 1); // remount the widget for a clean retry
+  };
+
+  useBotCheckFailureReport(botCheckError, formData);
 
   const handleChange = (
     event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
@@ -37,7 +90,7 @@ const ContactForm: React.FC = () => {
       const response = await fetch("/api/send-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(formData),
+        body: JSON.stringify({ ...formData, turnstileToken }),
       });
 
       const result = await response.json();
@@ -68,6 +121,8 @@ const ContactForm: React.FC = () => {
       });
     } finally {
       setIsLoading(false);
+      turnstileRef.current?.reset();
+      setTurnstileToken(null);
     }
   };
 
@@ -148,11 +203,49 @@ const ContactForm: React.FC = () => {
           ></textarea>
         </div>
 
+        <div className="mb-4">
+          <Turnstile
+            key={widgetKey}
+            ref={turnstileRef}
+            siteKey={process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? ""}
+            onSuccess={handleBotCheckSuccess}
+            onExpire={() => setTurnstileToken(null)}
+            onError={(code) => failBotCheck(code || "unknown")}
+            onUnsupported={() => failBotCheck("unsupported")}
+            onTimeout={() => failBotCheck("interactive-timeout")}
+            onBeforeInteractive={clearWatchdog}
+            scriptOptions={{
+              onError: () => failBotCheck("script-load-failed"),
+            }}
+            options={{ theme: "auto", appearance: "interaction-only" }}
+          />
+          {botCheckError && (
+            <div
+              role="alert"
+              className="text-sm sm:text-base text-red-600 dark:text-red-400"
+            >
+              <p>
+                We couldn&apos;t complete the spam check, so your message
+                can&apos;t be sent yet. Please try again. If it keeps happening,
+                turn off ad blocking or strict privacy settings for this site,
+                or try a different browser.
+              </p>
+              <button
+                type="button"
+                onClick={retryBotCheck}
+                className="font-medium underline hover:opacity-80"
+              >
+                Try again
+              </button>
+            </div>
+          )}
+        </div>
+
         <div>
           <button
             type="submit"
             aria-label="Send Message"
-            disabled={isLoading}
+            disabled={isLoading || !turnstileToken}
             className="text-light-1 dark:text-light-1 bg-accent-dark dark:bg-accent-dark hover:bg-accent-light dark:hover:bg-accent-light font-general-medium flex justify-center items-center w-40 sm:w-40 mb-6 sm:mb-0 text-lg py-2.5 sm:py-3 rounded-lg duration-300 disabled:opacity-70 disabled:cursor-not-allowed"
           >
             <span className="text-sm sm:text-lg">

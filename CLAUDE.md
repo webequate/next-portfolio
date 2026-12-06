@@ -184,6 +184,9 @@ Copy `.env.template` to `.env.local` for local development. All variables are re
 | `NEXT_PUBLIC_ASSET_URL` | Yes | Base URL for public assets |
 | `NEXT_PUBLIC_GTM_ID` | Yes | Google Tag Manager container ID (e.g. `GTM-XXXXXXX`) |
 | `NEXT_PUBLIC_GA_ID` | No | Google Analytics measurement ID |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Yes | Cloudflare Turnstile site key (test key `1x00000000000000000000AA` always passes locally) |
+| `TURNSTILE_SECRET_KEY` | Yes | Cloudflare Turnstile secret; without it every contact form submission is rejected |
+| `ADMIN_EMAIL_TO` | Yes | Where admin/operational alerts go (webequate@gmail.com on every site). Never falls back to `EMAIL_TO`; unset means no alerts |
 
 `NEXT_PUBLIC_*` variables are embedded at build time and exposed to the browser. Never put secrets in `NEXT_PUBLIC_*` variables.
 
@@ -421,6 +424,7 @@ The default is server component. Add `"use client"` only when the component need
 - All form state lives in the client `ContactForm.tsx` component using `useState`.
 - Submit handler POSTs JSON to `/api/send-email`, reads `{ message }` response.
 - Always include the honeypot `website` field (hidden via CSS, not `type="hidden"`).
+- The Send button stays disabled until Cloudflare Turnstile returns a token; the token is sent as `turnstileToken` and the widget is reset after every submission (tokens are single-use).
 - Reset form fields on successful submission.
 - Show loading state on the submit button during the request.
 
@@ -428,11 +432,12 @@ The default is server component. Add `"use client"` only when the component need
 
 The entire email flow is self-contained in `app/api/send-email/route.tsx`. Do not extract to `lib/` — the on-demand transport creation avoids build-time `fs` module scans. The route:
 
-1. Rejects requests with a filled honeypot field (returns 400 with validation error).
-2. Validates all required fields and email format with a regex.
-3. Escapes HTML in all user-supplied strings before embedding in the HTML email body.
-4. Sends both an HTML version (inline dark-themed template) and a plain-text fallback.
-5. In development, includes `error.message` in the 500 response; omits it in production.
+1. Returns a fake success for requests with a filled honeypot field, so bots don't learn they were blocked. Nothing is sent.
+2. Rejects requests without a valid Turnstile token (400 "Bot verification failed"), verified server-side with Cloudflare's siteverify API using `TURNSTILE_SECRET_KEY`.
+3. Validates all required fields and email format with a regex.
+4. Escapes HTML in all user-supplied strings before embedding in the HTML email body.
+5. Sends both an HTML version (inline dark-themed template) and a plain-text fallback.
+6. In development, includes `error.message` in the 500 response; omits it in production.
 
 ### Project navigation
 
@@ -487,7 +492,7 @@ __tests__/
 │   ├── contactEmailTemplate.test.ts   # generateContactEmailHTML, generateContactEmailText, HTML escaping
 │   └── sendEmail.test.ts              # sendEmail() with nodemailer mocked via vi.hoisted()
 ├── components/
-│   ├── ContactForm.test.tsx   # Field rendering, loading state, success/error paths, fetch payload
+│   ├── ContactForm.test.tsx   # Field rendering, Turnstile gating, loading state, success/error paths, fetch payload
 │   ├── Footer.test.tsx        # Nav links, isActive logic, social buttons
 │   ├── Header.test.tsx        # Nav links, isActive logic, hamburger toggle
 │   ├── PageTransition.test.tsx# fade-out on route change, 200ms timer clears it
@@ -577,6 +582,16 @@ npm run test:watch     # run in watch mode (vitest)
 ```
 
 ---
+
+## Spam check (Turnstile) failures
+
+The Send button stays disabled until Cloudflare Turnstile returns a token. So a visitor is never silently stuck, `ContactForm`:
+
+1. Treats a Turnstile error, an unsupported browser, a script that fails to load, or no answer within 20 seconds (`BOT_CHECK_TIMEOUT_MS`) as a failure. It shows an explanation with a **Try again** button that remounts the widget.
+2. Through `hooks/useBotCheckFailureReport.ts`, POSTs the failure to `/api/bot-check-failure` (`app/api/bot-check-failure/route.ts`) once the visitor has typed something. It waits 3 seconds after typing, or sends on `pagehide`, at most once per page load. It sends the error code, name, email and honeypot, but never the message.
+3. The route emails **`ADMIN_EMAIL_TO` only** via `lib/adminEmail.ts`, with a plain-English explanation of the error code from `lib/botCheckAlert.ts` and Reply-To set to the visitor's email. It sends at most one alert per 30 minutes per server instance and counts the held-back ones. Admin messages must never go to `EMAIL_TO`/`EMAIL_CC`. `lib/adminEmail.ts` creates its transport on demand, inside the function, so it doesn't trigger the build-time `fs` scans described above.
+
+Tests: `__tests__/components/ContactForm.test.tsx` and `__tests__/components/ContactFormBotCheck.test.tsx` (both use the `__tests__/mocks/react-turnstile.tsx` stub), `__tests__/api/send-email.test.ts`, `__tests__/api/bot-check-failure.test.ts`, `__tests__/lib/adminEmail.test.ts`. Server-side tests run with `// @vitest-environment node`, which is why `vitest.setup.ts` only stubs `IntersectionObserver` when `window` exists.
 
 ## What to avoid
 

@@ -2,6 +2,19 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ContactForm from "@/components/ContactForm";
+import {
+  TURNSTILE_TEST_TOKEN,
+  resetSpy,
+} from "@/__tests__/mocks/react-turnstile";
+
+// The real Turnstile widget needs Cloudflare's script, which never loads in
+// jsdom. Swap in a stub that lets each test decide when the bot check passes.
+vi.mock(
+  "@marsidev/react-turnstile",
+  () => import("@/__tests__/mocks/react-turnstile")
+);
+
+type User = ReturnType<typeof userEvent.setup>;
 
 const mockFetch = (ok: boolean, message: string) =>
   vi.fn().mockResolvedValue({
@@ -9,8 +22,27 @@ const mockFetch = (ok: boolean, message: string) =>
     json: () => Promise.resolve({ message }),
   });
 
+const fillForm = async (user: User) => {
+  await user.type(screen.getByLabelText("Full Name"), "Alice");
+  await user.type(screen.getByLabelText("Email"), "alice@example.com");
+  await user.type(screen.getByLabelText("Subject"), "Inquiry");
+  await user.type(screen.getByLabelText("Message"), "Hello there");
+};
+
+const passBotCheck = (user: User) =>
+  user.click(screen.getByRole("button", { name: "Simulate bot check pass" }));
+
+const sendButton = () => screen.getByRole("button", { name: "Send Message" });
+
+const fillAndSubmit = async (user: User) => {
+  await fillForm(user);
+  await passBotCheck(user);
+  await user.click(sendButton());
+};
+
 afterEach(() => {
   vi.unstubAllGlobals();
+  resetSpy.mockClear();
 });
 
 describe("ContactForm", () => {
@@ -25,9 +57,7 @@ describe("ContactForm", () => {
 
   it("renders the submit button", () => {
     render(<ContactForm />);
-    expect(
-      screen.getByRole("button", { name: "Send Message" })
-    ).toBeInTheDocument();
+    expect(sendButton()).toBeInTheDocument();
   });
 
   // ── input state ───────────────────────────────────────────────────────────
@@ -55,6 +85,35 @@ describe("ContactForm", () => {
     expect(textarea.value).toBe("Hello there");
   });
 
+  // ── Turnstile bot check ───────────────────────────────────────────────────
+  it("keeps the submit button disabled until the bot check passes", async () => {
+    const user = userEvent.setup();
+    const spy = mockFetch(true, "OK");
+    vi.stubGlobal("fetch", spy);
+
+    render(<ContactForm />);
+    await fillForm(user);
+    expect(sendButton()).toBeDisabled();
+
+    await user.click(sendButton());
+    expect(spy).not.toHaveBeenCalled();
+
+    await passBotCheck(user);
+    expect(sendButton()).toBeEnabled();
+  });
+
+  it("disables the submit button again when the bot check expires", async () => {
+    const user = userEvent.setup();
+    render(<ContactForm />);
+    await passBotCheck(user);
+    expect(sendButton()).toBeEnabled();
+
+    await user.click(
+      screen.getByRole("button", { name: "Simulate bot check expiry" })
+    );
+    expect(sendButton()).toBeDisabled();
+  });
+
   // ── loading state ─────────────────────────────────────────────────────────
   it("disables the button and shows Sending... while submitting", async () => {
     const user = userEvent.setup();
@@ -71,73 +130,73 @@ describe("ContactForm", () => {
     );
 
     render(<ContactForm />);
-    await user.type(screen.getByLabelText("Full Name"), "Alice");
-    await user.type(screen.getByLabelText("Email"), "alice@example.com");
-    await user.type(screen.getByLabelText("Subject"), "Hi");
-    await user.type(screen.getByLabelText("Message"), "Hello");
+    await fillAndSubmit(user);
 
-    const button = screen.getByRole("button", { name: "Send Message" });
-    await user.click(button);
-
-    expect(button).toBeDisabled();
+    expect(sendButton()).toBeDisabled();
     expect(screen.getByText("Sending...")).toBeInTheDocument();
 
     resolveJson({ message: "Sent" });
+    await screen.findByText("Email sent successfully!");
   });
 
   // ── successful submission ─────────────────────────────────────────────────
   it("shows success message and resets form on successful submission", async () => {
     const user = userEvent.setup();
-    vi.stubGlobal("fetch", mockFetch(true, "Email sent successfully!"));
+    vi.stubGlobal("fetch", mockFetch(true, "ignored"));
 
     render(<ContactForm />);
-    await user.type(screen.getByLabelText("Full Name"), "Alice");
-    await user.type(screen.getByLabelText("Email"), "alice@example.com");
-    await user.type(screen.getByLabelText("Subject"), "Hi");
-    await user.type(screen.getByLabelText("Message"), "Hello");
-    await user.click(screen.getByRole("button", { name: "Send Message" }));
+    await fillAndSubmit(user);
 
-    expect(await screen.findByText("Email sent successfully!")).toBeInTheDocument();
-    expect((screen.getByLabelText("Full Name") as HTMLInputElement).value).toBe("");
+    expect(
+      await screen.findByText("Email sent successfully!")
+    ).toBeInTheDocument();
+    expect((screen.getByLabelText("Full Name") as HTMLInputElement).value).toBe(
+      ""
+    );
     expect((screen.getByLabelText("Email") as HTMLInputElement).value).toBe("");
-    expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("");
+    expect((screen.getByLabelText("Subject") as HTMLInputElement).value).toBe(
+      ""
+    );
+    expect(
+      (screen.getByLabelText("Message") as HTMLTextAreaElement).value
+    ).toBe("");
   });
 
-  it("re-enables the button after successful submission", async () => {
+  it("requires a fresh bot check before sending again", async () => {
+    // Turnstile tokens are single-use, so the form resets the widget after
+    // every submission and the button stays disabled until it passes again.
     const user = userEvent.setup();
     vi.stubGlobal("fetch", mockFetch(true, "ignored"));
 
     render(<ContactForm />);
-    await user.type(screen.getByLabelText("Full Name"), "Alice");
-    await user.type(screen.getByLabelText("Email"), "alice@example.com");
-    await user.type(screen.getByLabelText("Subject"), "Hi");
-    await user.type(screen.getByLabelText("Message"), "Hello");
-    await user.click(screen.getByRole("button", { name: "Send Message" }));
-
+    await fillAndSubmit(user);
     await screen.findByText("Email sent successfully!");
-    expect(
-      screen.getByRole("button", { name: "Send Message" })
-    ).not.toBeDisabled();
+
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+    expect(sendButton()).toBeDisabled();
+
+    await passBotCheck(user);
+    expect(sendButton()).toBeEnabled();
   });
 
   // ── API error response ────────────────────────────────────────────────────
   it("shows error message from API and preserves form data on failure", async () => {
     const user = userEvent.setup();
-    vi.stubGlobal("fetch", mockFetch(false, "Server error occurred."));
+    vi.stubGlobal("fetch", mockFetch(false, "Bot verification failed"));
 
     render(<ContactForm />);
-    await user.type(screen.getByLabelText("Full Name"), "Alice");
-    await user.type(screen.getByLabelText("Email"), "alice@example.com");
-    await user.type(screen.getByLabelText("Subject"), "Hi");
-    await user.type(screen.getByLabelText("Message"), "Hello");
-    await user.click(screen.getByRole("button", { name: "Send Message" }));
+    await fillAndSubmit(user);
 
     expect(
-      await screen.findByText("Server error occurred.")
+      await screen.findByText("Bot verification failed")
     ).toBeInTheDocument();
+    expect((screen.getByLabelText("Full Name") as HTMLInputElement).value).toBe(
+      "Alice"
+    );
     expect(
-      (screen.getByLabelText("Full Name") as HTMLInputElement).value
-    ).toBe("Alice");
+      (screen.getByLabelText("Message") as HTMLTextAreaElement).value
+    ).toBe("Hello there");
+    expect(resetSpy).toHaveBeenCalledTimes(1);
   });
 
   // ── network error ─────────────────────────────────────────────────────────
@@ -149,32 +208,22 @@ describe("ContactForm", () => {
     );
 
     render(<ContactForm />);
-    await user.type(screen.getByLabelText("Full Name"), "Alice");
-    await user.type(screen.getByLabelText("Email"), "alice@example.com");
-    await user.type(screen.getByLabelText("Subject"), "Hi");
-    await user.type(screen.getByLabelText("Message"), "Hello");
-    await user.click(screen.getByRole("button", { name: "Send Message" }));
+    await fillAndSubmit(user);
 
-    expect(
-      await screen.findByText("Error sending email.")
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Error sending email.")).toBeInTheDocument();
   });
 
   // ── fetch payload ─────────────────────────────────────────────────────────
-  it("calls fetch with correct JSON payload including empty honeypot website field", async () => {
+  it("posts the form fields, empty honeypot and Turnstile token as JSON", async () => {
     const user = userEvent.setup();
     const spy = mockFetch(true, "ignored");
     vi.stubGlobal("fetch", spy);
 
     render(<ContactForm />);
-    await user.type(screen.getByLabelText("Full Name"), "Alice");
-    await user.type(screen.getByLabelText("Email"), "alice@example.com");
-    await user.type(screen.getByLabelText("Subject"), "Inquiry");
-    await user.type(screen.getByLabelText("Message"), "Hello there");
-    await user.click(screen.getByRole("button", { name: "Send Message" }));
-
+    await fillAndSubmit(user);
     await screen.findByText("Email sent successfully!");
 
+    expect(spy).toHaveBeenCalledTimes(1);
     expect(spy).toHaveBeenCalledWith("/api/send-email", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -184,6 +233,7 @@ describe("ContactForm", () => {
         subject: "Inquiry",
         message: "Hello there",
         website: "",
+        turnstileToken: TURNSTILE_TEST_TOKEN,
       }),
     });
   });
