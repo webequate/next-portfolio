@@ -78,7 +78,8 @@ export default function ProjectClient({
             width={1022}
             height={662}
             priority
-            className="ring-1 ring-dark-3 dark:ring-light-3 mb-4"
+            sizes="(max-width: 1022px) 100vw, 1022px"
+            className="mx-auto w-full max-w-[1022px] h-auto ring-1 ring-dark-3 dark:ring-light-3 mb-4"
           />
           <ProjectFooter
             description={project.description}
