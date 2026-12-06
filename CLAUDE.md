@@ -52,7 +52,7 @@ next-portfolio/
 │   │   ├── page.tsx                      # All active projects grid
 │   │   └── [id]/
 │   │       ├── page.tsx                  # Server: static params, metadata, prev/next logic → ProjectClient
-│   │       └── ProjectClient.tsx         # Client: project image + swipe nav + header/footer
+│   │       └── ProjectClient.tsx         # Client: ProjectImageCarousel + swipe nav + header/footer
 │   ├── featured/
 │   │   └── [id]/
 │   │       ├── page.tsx                  # Server: static params (featured only), robots noindex → FeaturedClient
@@ -86,6 +86,7 @@ next-portfolio/
 │   ├── ProjectFooter.tsx                 # Project description, tag list, live/detail links, screenshot device links
 │   ├── ProjectGrid.tsx                   # Responsive grid of project thumbnails with hover overlay
 │   ├── ProjectHeader.tsx                 # Project title + prev/next arrow navigation
+│   ├── ProjectImageCarousel.tsx          # Project image(s): chevrons + dots when there are several (client)
 │   ├── ScreenshotLink.tsx                # Device screenshot link (FaMobileAlt/FaTabletAlt/FaLaptop/FaDesktop)
 │   ├── SkillBar.tsx                      # Animated progress bar; scroll-triggered via IntersectionObserver
 │   ├── SkillsFeatured.tsx                # Bulleted list of featured skill descriptions
@@ -104,7 +105,8 @@ next-portfolio/
 ├── interfaces/
 │   └── ContactForm.ts                    # ContactForm interface (name, email, subject, message, website?)
 │
-├── lib/                                  # ⚠ DEAD CODE — nothing imports from here
+├── lib/                                  # sendEmail.ts + contactEmailTemplate.ts are ⚠ DEAD CODE
+│   ├── projectImages.ts                  # projectImages(): mainImage as a list (string or array)
 │   ├── sendEmail.ts                      # Module-level nodemailer transport (unused)
 │   └── contactEmailTemplate.ts          # HTML/text email template generators (unused)
 │
@@ -260,7 +262,7 @@ type Project = {
   thumbImage: string;     // Path to thumbnail (used in ProjectGrid)
   tags: string;           // Comma-separated tag list
   description: string;
-  mainImage: string;      // Path to main display image in project detail
+  mainImage: string | string[]; // Path(s) to the detail image. An array shows as a carousel
   details?: string;       // URL to further details page
   link?: string;          // URL to live site
   screenshots?: ProjectScreenshots;
@@ -444,7 +446,8 @@ The entire email flow is self-contained in `app/api/send-email/route.tsx`. Do no
 Both `/projects/[id]` and `/featured/[id]` use the same swipe + arrow pattern:
 - The server page (`page.tsx`) computes `prevProject` / `nextProject` by sorting the relevant set and finding neighbours by index.
 - `ProjectClient.tsx` / `FeaturedClient.tsx` receive prev/next as props and pass the IDs to `ProjectHeader` for arrow links.
-- Swipe (via `react-swipeable`) is mobile-only — guarded by a `window.innerWidth < 640` check.
+- Images come from `projectImages(project)`: `mainImage` may be one path or an array. `ProjectImageCarousel` (keyed by `project.id`, so it restarts at the first image) shows a single image as before; with several it adds chevrons beside the image and a row of dots (the shown image's dot is filled with the accent color and marked `aria-current`).
+- Swipe (via `react-swipeable`, inside `ProjectImageCarousel`) moves between a project's images. Swiping past the first or last image moves to the previous/next project, and that part is mobile-only — guarded by a `window.innerWidth < 640` check.
 - The `path` prop (`"projects"` or `"featured"`) controls the URL prefix for navigation links.
 
 ### Animated skill bars
@@ -490,6 +493,7 @@ __tests__/
 │   └── next-link.tsx      # Lightweight <a> stub — replaces next/link at test time
 ├── lib/
 │   ├── contactEmailTemplate.test.ts   # generateContactEmailHTML, generateContactEmailText, HTML escaping
+│   ├── projectImages.test.ts          # String vs array mainImage, blank entries skipped
 │   └── sendEmail.test.ts              # sendEmail() with nodemailer mocked via vi.hoisted()
 ├── components/
 │   ├── ContactForm.test.tsx   # Field rendering, Turnstile gating, loading state, success/error paths, fetch payload
@@ -498,6 +502,7 @@ __tests__/
 │   ├── PageTransition.test.tsx# fade-out on route change, 200ms timer clears it
 │   ├── ProjectGrid.test.tsx   # Renders project links with correct /{path}/{id} hrefs
 │   ├── ProjectHeader.test.tsx # Prev/Next links, invisible placeholders, path prop
+│   ├── ProjectImageCarousel.test.tsx # Single/no image, arrows, dots, current-dot marking, disabled ends
 │   ├── SkillBar.test.tsx      # IntersectionObserver callback, w-0 → level*20% fill
 │   ├── Social.test.tsx        # Maps socialLinks array to SocialButton instances
 │   └── SocialButton.test.tsx  # Icon variants, href, target="_blank", fallback
